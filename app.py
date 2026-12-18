@@ -294,4 +294,4 @@ with history:
         st.caption("Timestamps use Taipei time (UTC+8). Invalid actions are not recorded as successful events.")
 
 st.divider()
-st.caption("🌸 Educational prototype · Python + Streamlit + SQLite")
+st.caption("🌸 Python + Streamlit + SQLite")
