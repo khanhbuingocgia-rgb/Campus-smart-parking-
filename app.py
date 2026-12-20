@@ -2,9 +2,9 @@
 import csv
 import io
 import sqlite3
+import json
 from html import escape
 
-import pydeck as pdk
 import streamlit as st
 
 from database import init_db, get_lots, apply_event, get_events
@@ -85,6 +85,20 @@ st.markdown("""
 .map-note {font-size:.76rem; color:#74666d; margin-top:5px;}
 [class*="st-key-picked_detail"] {background:white; border:1px solid #e9dfe4!important;
   border-radius:15px!important; padding:1rem!important;}
+
+/* Keep the light pastel interface readable even with a dark system theme. */
+.stApp [data-testid="stMarkdownContainer"] p, .stApp [data-testid="stMetricLabel"] p {color:var(--ink)!important;}
+[data-testid="stTabs"] [role="tab"] p {color:#75646e!important;}
+[data-testid="stTabs"] [role="tab"][aria-selected="true"] p {color:#963d64!important;}
+[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stSelectbox"] [data-baseweb="select"] > div * {background:#fff!important;color:#30282d!important;}
+[data-testid="stTextInput"] input::placeholder {color:#8a747f!important;opacity:1;}
+[data-testid="stButton"] button:disabled {color:#8b6378!important;background:#f4e5ed!important;border-color:#e4cfda!important;opacity:1;}
+[data-testid="stButton"] button p {color:inherit!important;}
+[data-testid="stAlert"] {color:#44323c!important;}
+[data-testid="stProgress"] [role="progressbar"] {background:#f0dce7!important;}
+[data-testid="stProgress"] [role="progressbar"] > div {background:#b77496!important;}
+
 @media(max-width:640px) {
   [data-testid="stAppViewContainer"] .block-container {padding:2.2rem 1rem 1.6rem;}
   .mobility-brand h1 {font-size:1.12rem;}
@@ -132,64 +146,140 @@ def card(lot, selected):
   <span>{lot.occupied}/{lot.capacity} occupied</span>
 </div>
 """, unsafe_allow_html=True)
-        st.progress(lot.occupied / lot.capacity)
+        st.markdown(f'<div role="progressbar" aria-label="Occupancy" aria-valuenow="{lot.utilization:.1f}" aria-valuemin="0" aria-valuemax="100" style="height:6px;background:#eedde6;border-radius:6px;overflow:hidden"><div style="width:{lot.utilization:.1f}%;height:100%;background:#b77496;border-radius:6px"></div></div>', unsafe_allow_html=True)
         st.button("Selected area" if chosen else "View area", key=f"view_{lot.id}",
                   on_click=lambda i=lot.id: st.session_state.update(selected_lot=i),
                   disabled=chosen, width="stretch")
 
 
 def parking_map(lots, selected, visible):
-    """A genuine interactive map with simulated markers and space-count labels."""
+    """Raster street tiles avoid reliance on WebGL; marker-only fallback works offline."""
     visible_ids = {lot.id for lot in visible}
     points = [
         {"name": lot.name, "zone": lot.zone, "lat": lot.lat, "lon": lot.lon,
          "available": lot.available, "capacity": lot.capacity,
-         "label": str(lot.available),
-         "color": [119, 108, 116, 240] if lot.available == 0 else [166, 78, 118, 240],
-         "outline": [100, 50, 75, 255] if lot.id == selected.id else [255, 255, 255, 255],
-         "radius": 22 if lot.id == selected.id else 18}
+         "selected": lot.id == selected.id}
         for lot in lots if lot.id in visible_ids or lot.id == selected.id
     ]
-    marker = pdk.Layer(
-        "ScatterplotLayer", data=points, get_position="[lon, lat]",
-        get_fill_color="color", get_line_color="outline",
-        get_radius="radius", radius_units="pixels", line_width_min_pixels=2,
-        stroked=True, filled=True, pickable=True,
-    )
-    count = pdk.Layer(
-        "TextLayer", data=points, get_position="[lon, lat]", get_text="label",
-        get_color=[255,255,255], get_size=14, size_units="pixels",
-        get_alignment_baseline="'center'", get_text_anchor="'middle'",
-        font_settings={"fontSize": 40, "fontWeight": "bold"}, pickable=False,
-    )
-    labels = pdk.Layer(
-        "TextLayer", data=points, get_position="[lon, lat]", get_text="name",
-        get_pixel_offset=[0,32], get_color=[75, 49, 65, 255],
-        get_size=12, size_units="pixels", get_text_anchor="'middle'",
-        get_alignment_baseline="'center'", font_settings={"fontSize": 40},
-        pickable=False,
-    )
-    deck = pdk.Deck(
-        layers=[marker, count, labels],
-        initial_view_state=pdk.ViewState(
-            latitude=sum(lot.lat for lot in lots)/len(lots),
-            longitude=sum(lot.lon for lot in lots)/len(lots),
-            zoom=15.3, pitch=0,
-        ),
-        map_provider="carto", map_style="light",
-        tooltip={"html":"<b>{name}</b><br/>{available} of {capacity} spaces available",
-                 "style":{"backgroundColor":"#fff8fc","color":"#30282d"}},
-    )
-    st.pydeck_chart(deck, height=420, width="stretch", alt="Campus parking map with simulated available-space counts. Select an area from the list.")
+    # The schematic is deliberately labeled: it is not a road map.
+    min_lat, max_lat = min(l.lat for l in lots), max(l.lat for l in lots)
+    min_lon, max_lon = min(l.lon for l in lots), max(l.lon for l in lots)
+    fallback = []
+    for p in points:
+        x = 19 + 62 * (p["lon"] - min_lon) / max(max_lon - min_lon, 0.00001)
+        y = 18 + 60 * (max_lat - p["lat"]) / max(max_lat - min_lat, 0.00001)
+        cls = "full" if p["available"] == 0 else "available"
+        if p["selected"]:
+            cls += " selected"
+        fallback.append(
+            f'<div class="schematic-pin" style="left:{x:.2f}%;top:{y:.2f}%">'
+            f'<span class="marker {cls}">{p["available"]}</span>'
+            f'<span class="pin-label">{escape(p["name"])}</span></div>'
+        )
+    html = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+ onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'">
+<style>
+html,body{margin:0;height:100%;font:13px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#30282d;}
+#wrap{position:relative;height:420px;border:1px solid #eadde4;border-radius:14px;overflow:hidden;box-sizing:border-box;background:#f3edf0;}
+#map{height:100%;width:100%;background:#f3edf0;display:none;}
+#fallback{position:absolute;inset:0;background:linear-gradient(0deg,transparent 95%,#eadfe5 95%) 0 0/36px 36px,linear-gradient(90deg,transparent 95%,#eadfe5 95%) 0 0/36px 36px,#faf5f8;}
+#fallback-title{position:absolute;left:12px;top:12px;color:#685561;background:#fff;padding:8px 10px;border-radius:6px;z-index:2;font-size:12px;}
+.schematic-pin{position:absolute;transform:translate(-50%,-50%);text-align:center;white-space:nowrap;}
+.marker{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:38px;height:38px;background:#a64e76;color:white;border:2px solid white;border-radius:50%;font-weight:700;font-size:15px;box-shadow:0 2px 6px #6b435844;}
+.marker.full{background:#776c74;}
+.marker.selected{border:3px solid #572e42;width:42px;height:42px;}
+.pin-label{display:block;color:#432b38;font-size:11px;font-weight:600;background:#ffffffdd;border-radius:4px;padding:3px 5px;margin-top:3px;}
+.leaflet-div-icon{background:transparent!important;border:0!important;}
+.leaflet-control-zoom a{color:#66354f!important;background:#fff!important;}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#fffafc;color:#30282d;}
+.leaflet-popup-content{line-height:1.45;}
+#tile-note{display:none;position:absolute;z-index:1000;bottom:25px;left:10px;right:10px;padding:7px 10px;background:#fff8fbdc;border:1px solid #e3d1dc;border-radius:7px;color:#6c485e;font-size:12px;}
+</style></head>
+<body>
+<div id="wrap">
+<div id="fallback"><span id="fallback-title">Loading street map… · simulated positions</span>__FALLBACK__</div>
+<div id="map" aria-label="Campus parking map"></div>
+<div id="tile-note">Street tiles are unavailable. Parking markers are still visible.</div>
+</div>
+<script>
+const points=__POINTS__;
+const center=__CENTER__;
+let done=false;
+const fallbackTitle=document.getElementById('fallback-title');
+function loadScript(src,success,fail){
+  const script=document.createElement('script');
+  script.src=src;script.onload=success;script.onerror=fail;
+  document.head.appendChild(script);
+}
+function showFallback(){
+  fallbackTitle.textContent='Street map unavailable · schematic lot positions';
+}
+function init(){
+  if(done)return; done=true;
+  try {
+    if(!window.L){showFallback();return;}
+    const mapElement=document.getElementById('map');
+    mapElement.style.display='block';
+    const map=L.map(mapElement,{scrollWheelZoom:false,zoomControl:true}).setView(center,16);
+    const tile=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+      maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
+    }).addTo(map);
+    let tileOK=false, errors=0;
+    const note=document.getElementById('tile-note');
+    tile.on('tileload',()=>{tileOK=true;note.style.display='none';});
+    tile.on('tileerror',()=>{errors++;if(!tileOK && errors>=2)note.style.display='block';});
+    setTimeout(()=>{if(!tileOK)note.style.display='block';},6000);
+    points.forEach(p=>{
+      const d=document.createElement('div');
+      const count=document.createElement('span');
+      count.className='marker '+(p.available===0?'full':'available')+(p.selected?' selected':'');
+      count.textContent=String(p.available);
+      d.appendChild(count);
+      const label=document.createElement('span');
+      label.className='pin-label';label.textContent=p.name;d.appendChild(label);
+      const icon=L.divIcon({className:'leaflet-div-icon',html:d,iconSize:[100,60],iconAnchor:[50,20]});
+      const marker=L.marker([p.lat,p.lon],{icon:icon,zIndexOffset:p.selected?1000:0}).addTo(map);
+      const info=document.createElement('div'), title=document.createElement('strong');
+      title.textContent=p.name;info.appendChild(title);info.appendChild(document.createElement('br'));
+      info.appendChild(document.createTextNode(p.available+' of '+p.capacity+' spaces available'));
+      marker.bindPopup(info);
+    });
+    if(points.length>1){
+      map.fitBounds(points.map(p=>[p.lat,p.lon]),{padding:[47,47],maxZoom:17});
+    }
+    document.getElementById('fallback').style.display='none';
+    setTimeout(()=>map.invalidateSize(),100);
+  } catch(err){
+    document.getElementById('map').style.display='none';showFallback();
+  }
+}
+loadScript('https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',init,()=> {
+  loadScript('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',init,showFallback);
+});
+setTimeout(()=>{if(!done)showFallback();},8000);
+</script></body></html>"""
+    # JSON protects the script from unexpected strings; database names are local sample data.
+    safe_json = json.dumps(points, ensure_ascii=True).replace("<", "\\u003c")
+    center = [(min_lat + max_lat) / 2, (min_lon + max_lon) / 2]
+    html = (html.replace("__FALLBACK__", "".join(fallback))
+                .replace("__POINTS__", safe_json)
+                .replace("__CENTER__", json.dumps(center)))
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=422, width="stretch", alt="Campus parking map")
+    else:
+        from streamlit.components.v1 import html as component_html
+        component_html(html, height=422)
     st.markdown("""
 <div class="map-legend">
   <span><span class="legend-dot" style="background:#a64e76"></span>Available</span>
   <span><span class="legend-dot" style="background:#776c74"></span>Full</span>
   <span>Marker number = spaces available</span>
 </div>
-<div class="map-note">Illustrative locations · Pan or zoom. Select an area from the list.</div>
+<div class="map-note">Simulated parking locations · Tap a marker for details.</div>
 """, unsafe_allow_html=True)
-
 
 init_db()
 lots = get_lots()
