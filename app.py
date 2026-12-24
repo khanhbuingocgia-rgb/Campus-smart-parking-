@@ -96,6 +96,12 @@ st.markdown("""
 [data-testid="stButton"] button:disabled {color:#8b6378!important;background:#f4e5ed!important;border-color:#e4cfda!important;opacity:1;}
 [data-testid="stButton"] button p {color:inherit!important;}
 [data-testid="stAlert"] {color:#44323c!important;}
+/* Dark notices use white text in both Streamlit light and dark themes. */
+.parking-notice {padding:1rem; border-radius:8px; color:#fff!important;
+  font-size:1rem; line-height:1.5;}
+.parking-notice-success {background:#103127;}
+.parking-notice-info {background:#1e2b3b;}
+
 [data-testid="stProgress"] [role="progressbar"] {background:#f0dce7!important;}
 [data-testid="stProgress"] [role="progressbar"] > div {background:#b77496!important;}
 
@@ -346,7 +352,11 @@ with dashboard:
                 else:
                     st.error("All parking areas are currently full.")
             else:
-                st.success(f"{selected.available} of {selected.capacity} spaces are currently available.")
+                st.markdown(
+                    f'<div class="parking-notice parking-notice-success" role="status">'
+                    f'{selected.available} of {selected.capacity} spaces are currently available.</div>',
+                    unsafe_allow_html=True,
+                )
     with list_col:
         st.subheader("Parking areas")
         st.caption(f"{len(visible)} of {len(lots)} areas")
@@ -388,7 +398,11 @@ with history:
     st.subheader("Parking event history")
     events=get_events()
     if not events:
-        st.info("No events yet. Simulate an entry or exit to see it here.")
+        st.markdown(
+            '<div class="parking-notice parking-notice-info" role="status">'
+            'No events yet. Simulate an entry or exit to see it here.</div>',
+            unsafe_allow_html=True,
+        )
     else:
         event_area=st.selectbox("Filter by parking area",["All"]+[lot.name for lot in lots])
         event_action=st.selectbox("Filter by action",["All","ENTRY","EXIT","ADJUST"])
